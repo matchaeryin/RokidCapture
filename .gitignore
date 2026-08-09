@@ -1,0 +1,22 @@
+# Gradle
+.gradle/
+build/
+
+# Local config
+local.properties
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Keystore
+*.jks
+*.keystore
+
+# APK/AAR
+*.apk
+*.aar
+
+# Gradle wrapper jar（CI 首次运行时自动生成）
+gradle/wrapper/gradle-wrapper.jar
