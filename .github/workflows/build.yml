@@ -3,8 +3,10 @@ name: Build Debug APK
 on:
   push:
     branches: [ main, master ]
-  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write   # gh release 创建 Release 所需
 
 jobs:
   build:
@@ -29,11 +31,19 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: RokidCapture-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 30
+      - name: Rename APK with short SHA
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/*.apk out/RokidCapture-${GITHUB_SHA::7}.apk
+          ls -la out/
+
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${GITHUB_SHA::7}" \
+            out/*.apk \
+            --title "RokidCapture debug ${GITHUB_SHA::7}" \
+            --notes "自动构建 Debug APK（debug 签名，可直接安装到眼镜调试）。
+          Commit: ${{ github.event.head_commit.message }}" \
+            --prerelease
