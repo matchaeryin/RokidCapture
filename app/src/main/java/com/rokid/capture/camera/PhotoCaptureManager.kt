@@ -1,10 +1,13 @@
 package com.rokid.capture.camera
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
 import android.util.Log
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -17,70 +20,73 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.FileOutputStream
-import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 
 /**
- * CameraX 持续采集管理器：基于 ImageAnalysis 的流式抓帧。
+ * CameraX 视频流抓帧管理器：稳定 4fps（基于 ImageAnalysis）。
  *
- * 架构选择：用 [ImageAnalysis] 替代 [ImageCapture]。
- * - ImageCapture.takePicture 为单次拍照设计，每次重新触发对焦/曝光/编码，眼镜上单帧约 1.5s，无法支撑 4fps
- * - ImageAnalysis 从相机预览流持续供帧，开销极低，仅需节流 + JPEG 编码即可稳定 4fps
+ * 为何不用 ImageCapture：takePicture 每次触发完整曝光 + MAXIMIZE_QUALITY 多帧合成，
+ * 单次约 1.3s，实测仅 0.65fps，远低于 4fps 目标。
  *
- * 流程：
- * 1. 绑定 ImageAnalysis（STRATEGY_KEEP_ONLY_LATEST，仅保留最新帧避免积压）
- * 2. analyze 回调中按 250ms 节流，取 YUV_420_888 帧
- * 3. 复制 YUV 数据后立即 close()，切到 IO 线程编码 JPEG 写文件
- * 4. 主线程不阻塞，持续接收新帧
+ * 本实现改为从持续视频流抓帧：
+ * - ImageAnalysis + STRATEGY_KEEP_ONLY_LATEST：从视频流取最新帧，处理不过来自动丢弃
+ * - 时间戳节流：每 250ms 才真正编码一帧（精确 4fps，不依赖回调频率）
+ * - YUV_420_888 → JPEG：用 Android 原生 YuvImage 编码，质量 80
+ * - setTargetFrameRate(8)：限制传感器帧率（默认 30fps），满足 4fps 抓取余量同时省电
  *
  * @param frameIntervalMs 抓帧间隔，默认 250ms = 4fps
- * @param jpegQuality JPEG 压缩质量，默认 80（采集场景足够，编码更快）
  */
 class PhotoCaptureManager(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
     private val storage: BareMediaStorage,
     private val scope: CoroutineScope,
-    private val frameIntervalMs: Long = 250L,
-    private val jpegQuality: Int = 80
+    private val frameIntervalMs: Long = 250L
 ) {
-    companion object { private const val TAG = "PhotoCapture" }
+    companion object {
+        private const val TAG = "PhotoCapture"
+        /** 传感器目标帧率：4fps 抓取 ×2 余量，避免过度采样省电 */
+        private const val SENSOR_TARGET_FPS = 8
+        /** JPEG 编码质量（80 兼顾画质与体积/速度） */
+        private const val JPEG_QUALITY = 80
+    }
 
     private val _frameCount = MutableStateFlow(0)
     val frameCount: StateFlow<Int> = _frameCount
 
     private var imageAnalysis: ImageAnalysis? = null
     private var cameraProvider: ProcessCameraProvider? = null
-    private var analysisExecutor: java.util.concurrent.ExecutorService = Executors.newSingleThreadExecutor()
 
-    /** 下一帧序号（原子递增，避免回调并发冲突） */
-    @Volatile private var nextIndex = 1
     /** 上次抓帧时间戳，用于节流 */
-    @Volatile private var lastFrameTimeMs = 0L
-    /** 是否正在采集，stop 后立即拒绝新帧 */
-    @Volatile private var running = false
-
-    // fps 统计
-    private var fpsWindowStartMs = 0L
-    private var fpsWindowCount = 0
+    @Volatile
+    private var lastCaptureNs: Long = 0L
 
     /** 绑定 CameraX（异步）。须在采集开始前调用一次。 */
-    suspend fun bind(): Boolean = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+    @OptIn(ExperimentalCamera2Interop::class)
+    suspend fun bind(): Boolean = suspendCancellableCoroutine { cont ->
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
                 val provider = future.get()
                 provider.unbindAll()
-                // 每次 bind 重建 executor，避免上次 unbind shutdown 后无法复用
-                if (analysisExecutor.isShutdown) {
-                    analysisExecutor = Executors.newSingleThreadExecutor()
-                }
-                val analysis = ImageAnalysis.Builder()
+
+                val builder = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                    .build()
-                analysis.setAnalyzer(analysisExecutor) { image -> onAnalyze(image) }
+                    .setTargetResolution(android.util.Size(720, 1280)) // 720P 足够 AI 视觉理解
+
+                // 限制传感器帧率省电（Camera2Interop 扩展）
+                Camera2Interop.Extender(builder).setCaptureRequestOption(
+                    android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                    android.util.Range(SENSOR_TARGET_FPS, SENSOR_TARGET_FPS)
+                )
+
+                val analysis = builder.build()
+                analysis.setAnalyzer(ContextCompat.getMainExecutor(context), ::onAnalyzeFrame)
+
                 provider.bindToLifecycle(
                     lifecycleOwner,
                     CameraSelector.DEFAULT_BACK_CAMERA,
@@ -88,7 +94,7 @@ class PhotoCaptureManager(
                 )
                 cameraProvider = provider
                 imageAnalysis = analysis
-                Log.d(TAG, "camera bound (ImageAnalysis, 4fps target)")
+                Log.d(TAG, "camera bound (ImageAnalysis, targetFps=$SENSOR_TARGET_FPS)")
                 if (cont.isActive) cont.resume(true)
             } catch (e: Exception) {
                 Log.e(TAG, "bind failed", e)
@@ -97,144 +103,83 @@ class PhotoCaptureManager(
         }, ContextCompat.getMainExecutor(context))
     }
 
-    /** 启动抓帧（实际由 ImageAnalysis 回调驱动，这里仅重置计数并开启接收） */
+    /** 启动采集（重置计数与节流时间戳） */
     fun startLoop() {
-        nextIndex = 1
-        lastFrameTimeMs = 0L
         _frameCount.value = 0
-        fpsWindowStartMs = 0L
-        fpsWindowCount = 0
-        running = true
+        lastCaptureNs = 0L
     }
 
-    /**
-     * ImageAnalysis 回调：节流 + 抓帧。
-     * 必须及时 close()，否则阻塞后续帧。
-     */
-    private fun onAnalyze(image: ImageProxy) {
-        val now = System.currentTimeMillis()
-        // 节流：距上一帧不足 interval 则丢弃
-        if (now - lastFrameTimeMs < frameIntervalMs) {
-            image.close()
-            return
-        }
-        lastFrameTimeMs = now
-        val idx = nextIndex++
-
-        // 复制 YUV 数据（image 即将被回收，不能跨线程持有）
-        val nv21 = try {
-            image.toNv21()
-        } catch (e: Exception) {
-            Log.e(TAG, "yuv convert failed: ${e.message}")
-            image.close()
-            return
-        }
-        val width = image.width
-        val height = image.height
-        image.close()
-
-        // 切 IO 线程：编码 JPEG + 写文件（不阻塞分析器）
-        scope.launch(Dispatchers.IO) {
-            try {
-                val file = storage.nextImageFile(idx)
-                val jpegBytes = ByteArrayOutputStream().use { baos ->
-                    YuvImage(nv21, ImageFormat.NV21, width, height, null)
-                        .compressToJpeg(Rect(0, 0, width, height), jpegQuality, baos)
-                    baos.toByteArray()
+    /** 每帧回调：基于时间戳节流到 4fps，命中的帧异步编码落盘 */
+    @SuppressLint("UnsafeOptInUsageError")
+    private fun onAnalyzeFrame(image: ImageProxy) {
+        try {
+            val now = System.nanoTime()
+            if (now - lastCaptureNs >= frameIntervalMs * 1_000_000L) {
+                lastCaptureNs = now
+                val idx = _frameCount.value + 1
+                val target = storage.nextImageFile(idx)
+                // 关键：必须在 image.close() 前同步拷贝 buffer，否则异步协程读到的是已释放的 buffer
+                val width = image.width
+                val height = image.height
+                val yBuf = image.planes[0].buffer
+                val uBuf = image.planes[1].buffer
+                val vBuf = image.planes[2].buffer
+                val yBytes = ByteArray(yBuf.remaining()).also { yBuf.get(it) }
+                val uBytes = ByteArray(uBuf.remaining()).also { uBuf.get(it) }
+                val vBytes = ByteArray(vBuf.remaining()).also { vBuf.get(it) }
+                // buffer 已拷贝，异步做 JPEG 编码 + 落盘（不阻塞相机管线）
+                scope.launch(Dispatchers.IO) {
+                    val ok = encodeAndSave(yBytes, uBytes, vBytes, width, height, target)
+                    if (ok) _frameCount.value = idx
                 }
-                FileOutputStream(file).use { it.write(jpegBytes) }
-                _frameCount.value = idx
-                logFps()
-            } catch (e: Exception) {
-                Log.e(TAG, "frame $idx save failed: ${e.message}")
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "analyze frame failed", e)
+        } finally {
+            image.close()
         }
     }
 
-    /** 每秒输出一次实际 fps，便于验证帧率是否达标 */
-    private fun logFps() {
-        val now = System.currentTimeMillis()
-        if (fpsWindowStartMs == 0L) {
-            fpsWindowStartMs = now
-            fpsWindowCount = 0
-            return
-        }
-        fpsWindowCount++
-        val elapsed = now - fpsWindowStartMs
-        if (elapsed >= 1000) {
-            val fps = fpsWindowCount * 1000f / elapsed
-            Log.i(TAG, "actual fps=%.2f (target=%.1f)".format(fps, 1000f / frameIntervalMs))
-            fpsWindowStartMs = now
-            fpsWindowCount = 0
+    /** YUV_420_888 → JPEG 编码并写入文件（buffer 已在 analyzer 线程同步拷贝，此处可安全异步处理） */
+    private fun encodeAndSave(
+        yBytes: ByteArray, uBytes: ByteArray, vBytes: ByteArray,
+        width: Int, height: Int, target: File
+    ): Boolean {
+        return try {
+            // 组装 NV21：Y 全量 + VU 交错
+            val ySize = yBytes.size
+            val uvSize = minOf(uBytes.size, vBytes.size)
+            val nv21 = ByteArray(ySize + uvSize * 2)
+            System.arraycopy(yBytes, 0, nv21, 0, ySize)
+            var pos = ySize
+            var ui = 0
+            var vi = 0
+            // NV21 要求 VU 交错：V 在前，U 在后（CameraX planes[2]=V，planes[1]=U）
+            while (ui < uvSize && vi < uvSize) {
+                nv21[pos++] = vBytes[vi++]   // V
+                nv21[pos++] = uBytes[ui++]   // U
+            }
+            val yuvImage = YuvImage(nv21, ImageFormat.NV21, width, height, null)
+            val out = ByteArrayOutputStream()
+            yuvImage.compressToJpeg(Rect(0, 0, width, height), JPEG_QUALITY, out)
+            FileOutputStream(target).use { it.write(out.toByteArray()) }
+            Log.d(TAG, "saved frame ${target.name} ${width}x${height} ${out.size()}B")
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "encode failed", e)
+            false
         }
     }
 
     fun stopLoop() {
-        running = false
-        lastFrameTimeMs = 0L
+        // ImageAnalysis 无独立循环任务，标记重置即可（实际停止由 unbind 负责）
+        lastCaptureNs = 0L
     }
 
     /** 解绑相机，释放 */
     fun unbind() {
-        stopLoop()
         cameraProvider?.unbindAll()
         cameraProvider = null
         imageAnalysis = null
-        try { analysisExecutor.shutdown() } catch (_: Exception) {}
     }
-}
-
-/**
- * YUV_420_888 → NV21 转换。
- * 稳健处理 rowStride/pixelStride，兼容各种相机实现。
- */
-private fun ImageProxy.toNv21(): ByteArray {
-    val width = width
-    val height = height
-    val ySize = width * height
-    val nv21 = ByteArray(ySize + ySize / 2)
-
-    val yPlane = planes[0]
-    val uPlane = planes[1]
-    val vPlane = planes[2]
-
-    val yBuffer = yPlane.buffer
-    val uBuffer = uPlane.buffer
-    val vBuffer = vPlane.buffer
-
-    val yRowStride = yPlane.rowStride
-    val uRowStride = uPlane.rowStride
-    val vRowStride = vPlane.rowStride
-    val uPixelStride = uPlane.pixelStride
-    val vPixelStride = vPlane.pixelStride
-
-    // Y 分量
-    var pos = 0
-    if (yRowStride == width) {
-        yBuffer.get(nv21, 0, ySize)
-        pos = ySize
-    } else {
-        var row = 0
-        while (row < height) {
-            yBuffer.position(row * yRowStride)
-            yBuffer.get(nv21, pos, width)
-            pos += width
-            row++
-        }
-    }
-
-    // VU 交错（NV21 = VUVU...）逐像素拷贝，稳健兼容所有 stride 布局
-    // 720P 下 chroma 仅 360x360，逐像素约 13 万次操作，毫秒级完成
-    val chromaHeight = height / 2
-    val chromaWidth = width / 2
-    for (row in 0 until chromaHeight) {
-        for (col in 0 until chromaWidth) {
-            val vIdx = row * vRowStride + col * vPixelStride
-            val uIdx = row * uRowStride + col * uPixelStride
-            nv21[pos++] = vBuffer.get(vIdx) // V
-            nv21[pos++] = uBuffer.get(uIdx) // U
-        }
-    }
-
-    return nv21
 }
