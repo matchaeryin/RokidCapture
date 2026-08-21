@@ -1,7 +1,11 @@
 package com.rokid.capture.ui.design
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -10,12 +14,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -24,15 +37,21 @@ import androidx.compose.ui.unit.dp
 import com.rokid.capture.app.CONSTANT
 import com.rokid.capture.ui.theme.NeonGreen
 import com.rokid.capture.ui.theme.PitchBlack
+import kotlinx.coroutines.delay
 
 /**
  * 全屏 480×640，主内容与线框落在安全区 y=80～560；底部为结构化按键指引。
+ *
+ * @param leftHeader 左侧顶部状态栏（通常放电量指示）
+ * @param rightHeader 右侧顶部状态栏（通常放采集指示 "采集中 ●"）
  */
 @Composable
 fun BareScreenLayout(
     title: String,
     keyGuide: BareKeyGuide,
     subtitle: String? = null,
+    leftHeader: (@Composable () -> Unit)? = null,
+    rightHeader: (@Composable () -> Unit)? = null,
     drawSafeAreaFrame: Boolean = true,
     body: @Composable ColumnScope.() -> Unit,
 ) {
@@ -60,6 +79,8 @@ fun BareScreenLayout(
             BareScreenHeader(
                 title = title,
                 subtitle = subtitle,
+                left = leftHeader,
+                right = rightHeader,
             )
             BareContentPanel(
                 modifier = Modifier
@@ -76,6 +97,8 @@ fun BareScreenLayout(
 private fun BareScreenHeader(
     title: String,
     subtitle: String?,
+    left: (@Composable () -> Unit)?,
+    right: (@Composable () -> Unit)?,
 ) {
     Row(
         modifier = Modifier
@@ -83,6 +106,11 @@ private fun BareScreenHeader(
             .height(BareTokens.HeaderH),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // 左侧槽位（电量指示）
+        Box(modifier = Modifier.padding(end = 8.dp)) {
+            left?.invoke()
+        }
+        // 中央标题
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -101,6 +129,10 @@ private fun BareScreenHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        // 右侧槽位（采集指示）
+        Box(modifier = Modifier.padding(start = 8.dp)) {
+            right?.invoke()
         }
     }
 }
@@ -123,7 +155,7 @@ fun BareContentPanel(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(BareTokens.PanelPad),
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(BareTokens.LineGap),
+            verticalArrangement = Arrangement.spacedBy(BareTokens.LineGap),
             content = content,
         )
     }
@@ -143,6 +175,37 @@ fun SafeAreaFrame(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * 瞬时居中提示：显示一段时间后自动淡出。
+ *
+ * 用于"准备就绪"、"开始采集"、"采集完成"等需要佩戴者明确感知但不长期遮挡视野的状态切换提示。
+ *
+ * @param key 提示身份键，变化时触发显示；null 时不显示
+ * @param text 主文案
+ * @param hint 次要说明
+ * @param visibleMs 显示时长，默认 3 秒后自动淡出
+ */
+@Composable
+fun BareTransientPrompt(
+    key: Any?,
+    text: String,
+    modifier: Modifier = Modifier,
+    hint: String? = null,
+    visibleMs: Long = 3_000L,
+) {
+    var visible by remember(key, text) { mutableStateOf(true) }
+    LaunchedEffect(key, text) {
+        visible = true
+        if (key != null) {
+            delay(visibleMs)
+            visible = false
+        }
+    }
+    AnimatedVisibility(visible = visible && key != null, enter = fadeIn(), exit = fadeOut()) {
+        BareHeroText(text = text, modifier = modifier, hint = hint)
+    }
+}
+
 /** 居中大字（主状态文案） */
 @Composable
 fun BareHeroText(
@@ -152,7 +215,7 @@ fun BareHeroText(
 ) {
     Column(
         modifier = modifier.fillMaxSize(),
-        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+        verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -226,4 +289,102 @@ fun BareSavedPathBlock(path: String?) {
         label = "落盘路径",
         lines = listOf(path?.takeIf { it.isNotBlank() } ?: "（采集停止后显示会话目录）"),
     )
+}
+
+/**
+ * 顶部状态栏左侧电量指示。
+ *
+ * 显示百分比与电池条；按 [level] 等级着色：
+ *   >20 绿 | 10~19 黄 | 5~9 红 | <5 红闪烁
+ *
+ * @param level 0~100，<0 视为未知显示 "?"
+ * @param charging 是否充电中
+ */
+@Composable
+fun BareBatteryIndicator(
+    level: Int,
+    charging: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val color = when {
+        level < 0 -> NeonGreen.copy(alpha = 0.5f)
+        level < 5 -> Color.Red
+        level < 10 -> Color(0xFFFF6B35)
+        level < 20 -> Color(0xFFFFD23F)
+        else -> NeonGreen
+    }
+    val displayText = if (level < 0) "?%" else "$level%"
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        // 电池条图标（简化为 14×7 矩形 + 头）
+        Canvas(modifier = Modifier.size(16.dp, 8.dp)) {
+            val w = size.width
+            val h = size.height
+            drawRect(
+                color = color,
+                style = Stroke(width = 1f),
+                topLeft = Offset(0.5f, 0.5f),
+                size = Size(w * 0.85f, h - 1f),
+            )
+            // 电池正极头
+            drawRect(
+                color = color,
+                topLeft = Offset(w * 0.85f, h * 0.3f),
+                size = Size(w * 0.15f, h * 0.4f),
+            )
+            // 内部填充比例
+            if (level in 0..100) {
+                val fillW = (w * 0.85f - 2f) * (level / 100f)
+                drawRect(
+                    color = color,
+                    topLeft = Offset(1f, 1f),
+                    size = Size(fillW, h - 2f),
+                )
+            }
+        }
+        Text(
+            text = if (charging) "$displayText ⚡" else displayText,
+            color = color,
+            fontSize = BareTokens.CaptionSp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * 顶部状态栏右侧采集指示（"采集中 ●"）。
+ *
+ * 仅在 [active] = true 时显示，红色圆点 + 文字，避免长期遮挡中央视野。
+ */
+@Composable
+fun BareRecordingIndicator(
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    text: String = "采集中",
+) {
+    if (!active) return
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        // 红色录制圆点
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(Color.Red),
+        )
+        Text(
+            text = text,
+            color = NeonGreen,
+            fontSize = BareTokens.CaptionSp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
 }

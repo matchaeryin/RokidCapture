@@ -5,6 +5,8 @@
     <!-- 媒体能力：CameraX 拍照 + AudioRecord 录音 -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 采集期间防止 CPU 休眠，避免丢帧/丢音 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- 存储能力：落盘到公共目录 /sdcard/Pictures/bare_photo，需 MANAGE_EXTERNAL_STORAGE -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"

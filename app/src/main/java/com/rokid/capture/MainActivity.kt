@@ -32,11 +32,13 @@ import com.rokid.capture.input.RegisterBareKeyHandler
 import com.rokid.capture.input.rememberBareGlassesInputDispatcher
 import com.rokid.capture.media.CaptureState
 import com.rokid.capture.ui.CaptureViewModel
-import com.rokid.capture.ui.design.BareHeroText
+import com.rokid.capture.ui.design.BareBatteryIndicator
 import com.rokid.capture.ui.design.BareInfoBlock
 import com.rokid.capture.ui.design.BareKeyGuide
+import com.rokid.capture.ui.design.BareRecordingIndicator
 import com.rokid.capture.ui.design.BareSavedPathBlock
 import com.rokid.capture.ui.design.BareScreenLayout
+import com.rokid.capture.ui.design.BareTransientPrompt
 import com.rokid.capture.ui.design.GlassesDisplayFrame
 import com.rokid.capture.ui.theme.CaptureTheme
 import com.rokid.capture.utils.BarePermissions
@@ -48,6 +50,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setupFullscreen()
+        dimScreenForGlasses()
         setContent {
             val context = LocalContext.current
             val dispatcher = rememberBareGlassesInputDispatcher(context)
@@ -105,6 +108,13 @@ class MainActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
     }
+
+    /** 眼镜 OLED 屏省电：亮度降至 30%。佩戴者通常室内/夜间使用，30% 足够。 */
+    private fun dimScreenForGlasses() {
+        window.attributes = window.attributes.apply {
+            screenBrightness = 0.30f
+        }
+    }
 }
 
 @Composable
@@ -121,6 +131,13 @@ private fun CaptureScreen() {
     val permissionGranted by vm.permissionGranted.collectAsState()
     val idleFallback = remember { MutableStateFlow<CaptureState>(CaptureState.Idle) }
     val state by (vm.state ?: idleFallback).collectAsState()
+
+    // 电量与充电状态：未启动 coordinator 前为 -1/false
+    val batteryFallback = remember { MutableStateFlow(-1) }
+    val chargingFallback = remember { MutableStateFlow(false) }
+    val batteryLevel by (vm.batteryLevel ?: batteryFallback).collectAsState()
+    val isCharging by (vm.isCharging ?: chargingFallback).collectAsState()
+
     var hasFilesAccess by remember { mutableStateOf(BarePermissions.hasAllFilesAccess()) }
 
     val permLauncher = rememberLauncherForActivityResult(
@@ -149,6 +166,7 @@ private fun CaptureScreen() {
             BareKeyEvent.Click -> {
                 when (state) {
                     is CaptureState.Running -> { vm.stop(); true }
+                    is CaptureState.AutoStopped -> { vm.start(); true }
                     is CaptureState.Error -> { vm.start(); true }
                     CaptureState.Idle -> when {
                         !permissionGranted -> {
@@ -174,14 +192,24 @@ private fun CaptureScreen() {
         }
     }
 
-    // 根据状态决定 hero 文案
-    val (heroText, heroHint) = when (state) {
-        is CaptureState.Running -> {
-            val s = state as CaptureState.Running
-            "采集中" to "帧 ${s.frameCount} · 音频 ${s.audioBytes / 1024}KB"
-        }
+    // 是否处于采集运行中（驱动右上角 "采集中 ●" 指示）
+    val isRunning = state is CaptureState.Running
+
+    // 居中瞬时提示文案：仅 Idle/Error/AutoStopped/Preparing 等状态切换瞬间显示，
+    // Running 时不显示中央文字，避免长期遮挡佩戴者视野。
+    // transientKey 随状态类型变化即触发 BareTransientPrompt 重新淡入再淡出。
+    val transientKey: Any? = when (state) {
+        is CaptureState.Running -> null  // 采集中不在中央显示文字
+        is CaptureState.Preparing -> "preparing"
+        is CaptureState.Error -> "error"
+        is CaptureState.AutoStopped -> "autoStopped"
+        CaptureState.Idle -> "idle"
+    }
+    val (transientText, transientHint) = when (state) {
+        is CaptureState.Running -> "" to null
         is CaptureState.Preparing -> "准备中" to (state as CaptureState.Preparing).message
         is CaptureState.Error -> "采集失败" to (state as CaptureState.Error).message
+        is CaptureState.AutoStopped -> "自动归档" to (state as CaptureState.AutoStopped).reason
         CaptureState.Idle -> when {
             !permissionGranted -> "需要权限" to "TouchPad 单击授权"
             !hasFilesAccess -> "需要文件权限" to "TouchPad 单击授权"
@@ -192,6 +220,7 @@ private fun CaptureScreen() {
     val keyGuide = when (state) {
         is CaptureState.Running -> BareKeyGuide(click = "停止采集")
         is CaptureState.Preparing -> BareKeyGuide()
+        is CaptureState.AutoStopped -> BareKeyGuide(click = "开始采集")
         is CaptureState.Error -> BareKeyGuide(click = "重试")
         CaptureState.Idle -> when {
             !permissionGranted -> BareKeyGuide(click = "授予权限")
@@ -204,6 +233,7 @@ private fun CaptureScreen() {
         is CaptureState.Running -> "正在写入会话目录"
         is CaptureState.Preparing -> "初始化中"
         is CaptureState.Error -> "错误"
+        is CaptureState.AutoStopped -> "已归档"
         CaptureState.Idle -> if (allReady) "就绪" else "等待权限"
     }
 
@@ -211,8 +241,20 @@ private fun CaptureScreen() {
         title = "采集",
         subtitle = subtitle,
         keyGuide = keyGuide,
+        leftHeader = {
+            BareBatteryIndicator(level = batteryLevel, charging = isCharging)
+        },
+        rightHeader = {
+            BareRecordingIndicator(active = isRunning)
+        },
     ) {
-        BareHeroText(text = heroText, hint = heroHint)
+        // 中央视野区：采集进行中保持空（仅依赖右上角指示）；
+        // 其他状态切换时显示瞬时提示 3 秒后淡出。
+        BareTransientPrompt(
+            key = transientKey,
+            text = transientText,
+            hint = transientHint,
+        )
 
         when (state) {
             is CaptureState.Running -> {
@@ -221,8 +263,20 @@ private fun CaptureScreen() {
                     label = "采集状态",
                     lines = listOf(
                         "帧数：${s.frameCount}",
-                        "音频：${s.audioBytes / 1024} KB",
+                        "音频：${s.audioBytes / 1024} KB · 8kHz 单声道",
                         "目录：${s.sessionDir.substringAfterLast('/')}",
+                    ),
+                )
+                BareSavedPathBlock(path = s.sessionDir)
+            }
+            is CaptureState.AutoStopped -> {
+                val s = state as CaptureState.AutoStopped
+                BareInfoBlock(
+                    label = "已自动归档",
+                    lines = listOf(
+                        "原因：${s.reason}",
+                        "目录：${s.sessionDir.substringAfterLast('/')}",
+                        "TouchPad 单击可继续采集",
                     ),
                 )
                 BareSavedPathBlock(path = s.sessionDir)
@@ -247,9 +301,10 @@ private fun CaptureScreen() {
                     BareInfoBlock(
                         label = "采集说明",
                         lines = listOf(
-                            "拍照：4fps · 720P · JPEG",
-                            "录音：16kHz · 8通道原始 PCM",
+                            "拍照：4fps · 480P · JPEG Q70",
+                            "录音：8kHz · 单通道 · 通道0",
                             "落盘：/sdcard/Pictures/bare_capture/",
+                            "电量<5% 自动归档停止",
                         ),
                     )
                 }

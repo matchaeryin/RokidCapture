@@ -19,6 +19,13 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<CaptureState>?
         get() = coordinator?.state
 
+    /** 电量 0~100，未启动时为 -1 */
+    val batteryLevel: StateFlow<Int>?
+        get() = coordinator?.batteryLevel
+
+    val isCharging: StateFlow<Boolean>?
+        get() = coordinator?.isCharging
+
     fun refreshPermission() {
         _permissionGranted.value = BarePermissions.hasCameraAndMic(getApplication())
     }
@@ -43,6 +50,9 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         super.onCleared()
-        coordinator?.stop()
+        coordinator?.let {
+            it.stop()
+            it.destroy()
+        }
     }
 }

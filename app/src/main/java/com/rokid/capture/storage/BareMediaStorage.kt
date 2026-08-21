@@ -13,7 +13,7 @@ import java.util.Locale
  *   /sdcard/Pictures/bare_capture/
  *     └─ session_yyyyMMdd_HHmmss/
  *          ├─ images/  frame_00001.jpg ...
- *          ├─ audio/   audio.wav（抽取通道0的单通道语音）
+ *          ├─ audio/   audio.wav（通道0降采样到 8kHz 的单通道语音）
  *          └─ meta.txt
  * 回退：/sdcard/Android/data/com.rokid.capture/files/Pictures/bare_capture/...
  */
@@ -65,20 +65,20 @@ class BareMediaStorage {
         return File(dir, "frame_${frameIndex.toString().padStart(5, '0')}.jpg")
     }
 
-    /** 单通道 PCM 落盘文件（已抽取通道0，无需再处理） */
+    /** 单通道 8kHz PCM 落盘文件（采集时已抽取通道0并降采样） */
     fun audioPcmFile(): File {
         val dir = audioDir ?: error("session not started")
         return File(dir, "audio.pcm")
     }
 
     /**
-     * 会话结束时把 8 通道原始 PCM 封装为 WAV。
-     * @param sampleRate 采样率，眼镜原始音频 16000Hz
-     * @param channels 通道数，眼镜原始音频为 8
+     * 会话结束时把单通道 PCM 封装为 WAV。
+     * @param sampleRate 采样率，落盘音频为 8000Hz（采集时已降采样）
+     * @param channels 通道数，落盘为单通道（已抽取通道0）
      */
     fun finalizeAudioAsWav(
-        sampleRate: Int = 16_000,
-        channels: Int = 8,
+        sampleRate: Int = 8_000,
+        channels: Int = 1,
         bitsPerSample: Int = 16
     ): File? {
         val pcm = audioPcmFile()

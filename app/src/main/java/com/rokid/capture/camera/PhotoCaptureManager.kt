@@ -12,6 +12,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.rokid.capture.app.CONSTANT
 import com.rokid.capture.storage.BareMediaStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +36,9 @@ import kotlin.coroutines.resume
  * - OUTPUT_IMAGE_FORMAT_RGBA_8888：直接输出 RGBA，用 Bitmap.compress 转 JPEG
  *   （避免 YUV→NV21 的 rowStride/pixelStride 处理错误导致黑白图像）
  * - 时间戳节流：每 250ms 才真正编码一帧（精确 4fps，不依赖回调频率）
- * - setTargetFrameRate(8)：限制传感器帧率省电
+ * - setTargetFrameRate(6)：限制传感器帧率省电（6fps 留 50% 余量给 4fps 抓帧）
+ * - 分辨率 480×640：匹配眼镜屏原生分辨率，sensor+ISP+JPEG 编码三处同步省电
+ * - JPEG 质量 70：编码字节数减少约 12%，对 AI 视觉理解影响极小
  *
  * @param frameIntervalMs 抓帧间隔，默认 250ms = 4fps
  */
@@ -48,8 +51,8 @@ class PhotoCaptureManager(
 ) {
     companion object {
         private const val TAG = "PhotoCapture"
-        private const val SENSOR_TARGET_FPS = 8
-        private const val JPEG_QUALITY = 80
+        private const val SENSOR_TARGET_FPS = 6
+        private const val JPEG_QUALITY = 70
     }
 
     private val _frameCount = MutableStateFlow(0)
@@ -72,7 +75,7 @@ class PhotoCaptureManager(
 
                 val builder = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setTargetResolution(android.util.Size(720, 1280))
+                    .setTargetResolution(android.util.Size(CONSTANT.SCREEN_WIDTH_PX, CONSTANT.SCREEN_HEIGHT_PX))
                     // 关键：直接输出 RGBA_8888 而非默认 YUV_420_888，
                     // 用 Bitmap.compress 转 JPEG，彻底避免 YUV stride 处理错误（黑白图）
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
