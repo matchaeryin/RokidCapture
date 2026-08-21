@@ -40,10 +40,16 @@ jobs:
       - name: Publish to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
+          # 用 notes-file 避免 commit message 中的引号字符破坏 bash 引号匹配
+          {
+            echo "自动构建 Debug APK（debug 签名，可直接安装到眼镜调试）。"
+            echo ""
+            echo "Commit: $COMMIT_MSG"
+          } > release-notes.md
           gh release create "v${GITHUB_SHA::7}" \
             out/*.apk \
             --title "RokidCapture debug ${GITHUB_SHA::7}" \
-            --notes "自动构建 Debug APK（debug 签名，可直接安装到眼镜调试）。
-          Commit: ${{ github.event.head_commit.message }}" \
+            --notes-file release-notes.md \
             --prerelease
