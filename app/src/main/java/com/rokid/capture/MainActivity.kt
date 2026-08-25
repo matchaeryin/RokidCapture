@@ -1,5 +1,6 @@
 package com.rokid.capture
 
+import android.app.Activity
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -190,6 +191,14 @@ private fun CaptureScreen() {
                     else -> false
                 }
             }
+            BareKeyEvent.DoubleClick -> {
+                // 双击退出 APP；若正在采集先归档停止避免数据丢失
+                if (state is CaptureState.Running) {
+                    vm.stop()
+                }
+                (context as? Activity)?.finish()
+                true
+            }
             else -> false
         }
     }
@@ -220,14 +229,14 @@ private fun CaptureScreen() {
     }
 
     val keyGuide = when (state) {
-        is CaptureState.Running -> BareKeyGuide(click = "停止采集")
-        is CaptureState.Preparing -> BareKeyGuide()
-        is CaptureState.AutoStopped -> BareKeyGuide(click = "开始采集")
-        is CaptureState.Error -> BareKeyGuide(click = "重试")
+        is CaptureState.Running -> BareKeyGuide(click = "停止采集", doubleClick = "退出 APP")
+        is CaptureState.Preparing -> BareKeyGuide(doubleClick = "退出 APP")
+        is CaptureState.AutoStopped -> BareKeyGuide(click = "开始采集", doubleClick = "退出 APP")
+        is CaptureState.Error -> BareKeyGuide(click = "重试", doubleClick = "退出 APP")
         CaptureState.Idle -> when {
-            !permissionGranted -> BareKeyGuide(click = "授予权限")
-            !hasFilesAccess -> BareKeyGuide(click = "授予文件权限")
-            else -> BareKeyGuide(click = "开始采集")
+            !permissionGranted -> BareKeyGuide(click = "授予权限", doubleClick = "退出 APP")
+            !hasFilesAccess -> BareKeyGuide(click = "授予文件权限", doubleClick = "退出 APP")
+            else -> BareKeyGuide(click = "开始采集", doubleClick = "退出 APP")
         }
     }
 
