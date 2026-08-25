@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.LifecycleOwner
 import com.rokid.capture.audio.AudioCaptureManager
-import com.rokid.capture.audio.BareTtsPlayer
 import com.rokid.capture.camera.PhotoCaptureManager
 import com.rokid.capture.power.BatteryMonitor
 import com.rokid.capture.power.WakeLockManager
@@ -31,13 +30,7 @@ sealed interface CaptureState {
 
 /**
  * 统一采集调度器：协调 PhotoCaptureManager（4fps 拍照）+ AudioCaptureManager（持续录音）。
- * 同时管理电量监听（<5% 自动归档停止）、采集期 WakeLock 与语音播报。
- *
- * 语音播报的回声处理：
- * - start() 时先播报"开始采集"，TTS 完成回调里再启动 AudioRecord，
- *   避免扬声器的播报声被眼镜麦克风录进去
- * - stop() 时先停止录音+归档，再 fire-and-forget 播报"结束采集"，
- *   归档已完成，TTS 即使被 Activity 销毁打断也不影响数据安全
+ * 同时管理电量监听（<5% 自动归档停止）与采集期 WakeLock。
  */
 class CaptureCoordinator(
     private val context: Context,
@@ -47,8 +40,6 @@ class CaptureCoordinator(
     companion object {
         private const val TAG = "Coordinator"
         const val BATTERY_AUTO_STOP_THRESHOLD = 5
-        private const val TTS_START_TEXT = "开始采集"
-        private const val TTS_STOP_TEXT = "结束采集"
     }
 
     private val storage = BareMediaStorage()
@@ -56,7 +47,6 @@ class CaptureCoordinator(
     private lateinit var audio: AudioCaptureManager
     private val battery = BatteryMonitor(context)
     private val wakeLock = WakeLockManager(context)
-    private val tts = BareTtsPlayer(context)
 
     private val _state = MutableStateFlow<CaptureState>(CaptureState.Idle)
     val state: StateFlow<CaptureState> = _state
@@ -115,30 +105,16 @@ class CaptureCoordinator(
         val sessionDir = storage.startSession()
         currentSessionPath = sessionDir.absolutePath
 
-        // 先播报"开始采集"，TTS 完成回调里再启动 AudioRecord
-        // （避免扬声器播报声被麦克风录进去造成回声污染）
-        _state.value = CaptureState.Preparing("语音播报中…")
-        tts.speakIfReady(TTS_START_TEXT) {
-            // 此回调在 TTS 线程触发，启动录音需切回主线程
-            scope.launch {
-                // 竞态保护：TTS 播报期间若被 stop/destroy 取消，则不再启动录音
-                if (_state.value !is CaptureState.Preparing) {
-                    Log.w(TAG, "TTS done but state changed, abort start")
-                    return@launch
-                }
-                if (audio.start()) {
-                    photo.startLoop()
-                    wakeLock.acquireForCapture()
-                    _state.value = CaptureState.Running(0, 0L, currentSessionPath)
-                    Log.i(TAG, "capture started: $currentSessionPath")
-                } else {
-                    _state.value = CaptureState.Error("录音启动失败，请检查 RECORD_AUDIO 权限")
-                    photo.unbind()
-                    storage.endSession()
-                }
-            }
+        if (!audio.start()) {
+            _state.value = CaptureState.Error("录音启动失败，请检查 RECORD_AUDIO 权限")
+            photo.unbind()
+            storage.endSession()
+            return false
         }
-        // 若 TTS 未就绪，speakIfReady 会立即同步回调；否则异步等播报完成
+        photo.startLoop()
+        wakeLock.acquireForCapture()
+        _state.value = CaptureState.Running(0, 0L, currentSessionPath)
+        Log.i(TAG, "capture started: $currentSessionPath")
         return true
     }
 
@@ -146,19 +122,16 @@ class CaptureCoordinator(
         doStop { _state.value = CaptureState.Idle }
     }
 
-    /** ViewModel 销毁时调用，释放电量接收器、wakeLock 与 TTS */
+    /** ViewModel 销毁时调用，释放电量接收器与 wakeLock */
     fun destroy() {
         battery.stop()
         wakeLock.release()
-        tts.destroy()
     }
 
     /** 系统低电量触发的归档停止 */
     private fun autoStop(reason: String) {
         doStop {
             _state.value = CaptureState.AutoStopped(reason, currentSessionPath)
-            // 自动停止也播报一句提示
-            tts.speakIfReady("电量过低，已自动归档") {}
         }
     }
 
@@ -172,8 +145,5 @@ class CaptureCoordinator(
         }
         storage.endSession()
         after()
-        // 归档已完成，fire-and-forget 播报"结束采集"
-        // （即使 Activity 立刻 finish 也不影响数据安全）
-        tts.speakIfReady(TTS_STOP_TEXT) {}
     }
 }
