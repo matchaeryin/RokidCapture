@@ -23,8 +23,8 @@ class BareTtsPlayer(context: Context) {
 
     companion object {
         private const val TAG = "BareTts"
-        private const UTTERANCE_START = "tts_start"
-        private const UTTERANCE_STOP = "tts_stop"
+        private const val UTTERANCE_START = "tts_start"
+        private const val UTTERANCE_STOP = "tts_stop"
     }
 
     private val _ready = MutableStateFlow(false)
