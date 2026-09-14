@@ -53,6 +53,7 @@ fun BareScreenLayout(
     leftHeader: (@Composable () -> Unit)? = null,
     rightHeader: (@Composable () -> Unit)? = null,
     drawSafeAreaFrame: Boolean = true,
+    drawContentFrame: Boolean = true,
     body: @Composable ColumnScope.() -> Unit,
 ) {
     val topPad = CONSTANT.SAFE_AREA_TOP_PX.dp
@@ -86,6 +87,7 @@ fun BareScreenLayout(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
+                showFrame = drawContentFrame,
                 content = body,
             )
             BareKeyLegendBar(guide = keyGuide)
@@ -140,16 +142,19 @@ private fun BareScreenHeader(
 @Composable
 fun BareContentPanel(
     modifier: Modifier = Modifier,
+    showFrame: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Box(modifier = modifier.padding(vertical = 4.dp)) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                color = NeonGreen,
-                style = Stroke(width = BareTokens.STROKE_NORMAL),
-                topLeft = Offset(1f, 1f),
-                size = Size(size.width - 2f, size.height - 2f),
-            )
+        if (showFrame) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawRect(
+                    color = NeonGreen,
+                    style = Stroke(width = BareTokens.STROKE_NORMAL),
+                    topLeft = Offset(1f, 1f),
+                    size = Size(size.width - 2f, size.height - 2f),
+                )
+            }
         }
         Column(
             modifier = Modifier
@@ -348,6 +353,42 @@ fun BareBatteryIndicator(
         Text(
             text = if (charging) "$displayText ⚡" else displayText,
             color = color,
+            fontSize = BareTokens.CaptionSp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * 边角极简状态指示：一个圆点 + 状态文字（如 "· 等待开始" / "· 正在录制"）。
+ *
+ * 面向真实用户的最小化 UI：不画框、无信息块，仅角落一行小字，
+ * 录制中红点，其余状态绿点。
+ *
+ * @param text 状态文字
+ * @param dotColor 圆点颜色，录制中传 Color.Red
+ */
+@Composable
+fun BareStatusIndicator(
+    text: String,
+    modifier: Modifier = Modifier,
+    dotColor: Color = NeonGreen,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Text(
+            text = text,
+            color = NeonGreen,
             fontSize = BareTokens.CaptionSp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

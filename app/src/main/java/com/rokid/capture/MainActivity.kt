@@ -12,7 +12,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -36,14 +36,12 @@ import com.rokid.capture.input.rememberBareGlassesInputDispatcher
 import com.rokid.capture.media.CaptureState
 import com.rokid.capture.ui.CaptureViewModel
 import com.rokid.capture.ui.design.BareBatteryIndicator
-import com.rokid.capture.ui.design.BareInfoBlock
 import com.rokid.capture.ui.design.BareKeyGuide
-import com.rokid.capture.ui.design.BareRecordingIndicator
-import com.rokid.capture.ui.design.BareSavedPathBlock
 import com.rokid.capture.ui.design.BareScreenLayout
-import com.rokid.capture.ui.design.BareTransientPrompt
+import com.rokid.capture.ui.design.BareStatusIndicator
 import com.rokid.capture.ui.design.GlassesDisplayFrame
 import com.rokid.capture.ui.theme.CaptureTheme
+import com.rokid.capture.ui.theme.NeonGreen
 import com.rokid.capture.utils.BarePermissions
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -161,8 +159,6 @@ private fun CaptureScreen() {
         ActivityResultContracts.StartActivityForResult()
     ) { hasFilesAccess = BarePermissions.hasAllFilesAccess() }
 
-    val allReady = permissionGranted && hasFilesAccess
-
     // TouchPad / 镜腿按键交互：单击切换采集状态
     RegisterBareKeyHandler { event ->
         when (event) {
@@ -203,126 +199,33 @@ private fun CaptureScreen() {
         }
     }
 
-    // 是否处于采集运行中（驱动右上角 "采集中 ●" 指示）
-    val isRunning = state is CaptureState.Running
-
-    // 居中瞬时提示文案：仅 Idle/Error/AutoStopped/Preparing 等状态切换瞬间显示，
-    // Running 时不显示中央文字，避免长期遮挡佩戴者视野。
-    // transientKey 随状态类型变化即触发 BareTransientPrompt 重新淡入再淡出。
-    val transientKey: Any? = when (state) {
-        is CaptureState.Running -> null  // 采集中不在中央显示文字
-        is CaptureState.Preparing -> "preparing"
-        is CaptureState.Error -> "error"
-        is CaptureState.AutoStopped -> "autoStopped"
-        CaptureState.Idle -> "idle"
-    }
-    val (transientText, transientHint) = when (state) {
-        is CaptureState.Running -> "" to null
-        is CaptureState.Preparing -> "准备中" to (state as CaptureState.Preparing).message
-        is CaptureState.Error -> "采集失败" to (state as CaptureState.Error).message
-        is CaptureState.AutoStopped -> "自动归档" to (state as CaptureState.AutoStopped).reason
+    // 极简状态指示：仅右上角一个圆点 + 状态文字，其余区域完全空白。
+    // 录制中红点，其余状态绿点。
+    val (statusText, statusDotColor) = when (state) {
+        is CaptureState.Running -> "正在录制" to Color.Red
+        is CaptureState.Preparing -> "准备中" to NeonGreen
+        is CaptureState.Error -> "采集失败" to NeonGreen
+        is CaptureState.AutoStopped -> "已自动归档" to NeonGreen
         CaptureState.Idle -> when {
-            !permissionGranted -> "需要权限" to "TouchPad 单击授权"
-            !hasFilesAccess -> "需要文件权限" to "TouchPad 单击授权"
-            else -> "相机就绪" to "TouchPad 单击开始"
+            !permissionGranted -> "需要权限" to NeonGreen
+            !hasFilesAccess -> "需要文件权限" to NeonGreen
+            else -> "等待开始" to NeonGreen
         }
-    }
-
-    val keyGuide = when (state) {
-        is CaptureState.Running -> BareKeyGuide(click = "停止采集", doubleClick = "退出 APP")
-        is CaptureState.Preparing -> BareKeyGuide(doubleClick = "退出 APP")
-        is CaptureState.AutoStopped -> BareKeyGuide(click = "开始采集", doubleClick = "退出 APP")
-        is CaptureState.Error -> BareKeyGuide(click = "重试", doubleClick = "退出 APP")
-        CaptureState.Idle -> when {
-            !permissionGranted -> BareKeyGuide(click = "授予权限", doubleClick = "退出 APP")
-            !hasFilesAccess -> BareKeyGuide(click = "授予文件权限", doubleClick = "退出 APP")
-            else -> BareKeyGuide(click = "开始采集", doubleClick = "退出 APP")
-        }
-    }
-
-    val subtitle = when (state) {
-        is CaptureState.Running -> "正在写入会话目录"
-        is CaptureState.Preparing -> "初始化中"
-        is CaptureState.Error -> "错误"
-        is CaptureState.AutoStopped -> "已归档"
-        CaptureState.Idle -> if (allReady) "就绪" else "等待权限"
     }
 
     BareScreenLayout(
-        title = "采集",
-        subtitle = subtitle,
-        keyGuide = keyGuide,
+        title = "",
+        subtitle = null,
+        keyGuide = BareKeyGuide(),
         leftHeader = {
             BareBatteryIndicator(level = batteryLevel, charging = isCharging)
         },
         rightHeader = {
-            BareRecordingIndicator(active = isRunning)
+            BareStatusIndicator(text = statusText, dotColor = statusDotColor)
         },
+        drawSafeAreaFrame = false,
+        drawContentFrame = false,
     ) {
-        // 中央视野区：采集进行中保持空（仅依赖右上角指示）；
-        // 其他状态切换时显示瞬时提示 3 秒后淡出。
-        BareTransientPrompt(
-            key = transientKey,
-            text = transientText,
-            hint = transientHint,
-        )
-        // 把采集信息沉到底部，给佩戴者留出上方清晰视野（不影响观察事物）
-        Spacer(Modifier.weight(1f))
-
-        when (state) {
-            is CaptureState.Running -> {
-                val s = state as CaptureState.Running
-                BareInfoBlock(
-                    label = "采集状态",
-                    lines = listOf(
-                        "帧数：${s.frameCount}",
-                        "音频：${s.audioBytes / 1024} KB · 8kHz 单声道",
-                        "目录：${s.sessionDir.substringAfterLast('/')}",
-                    ),
-                )
-                BareSavedPathBlock(path = s.sessionDir)
-            }
-            is CaptureState.AutoStopped -> {
-                val s = state as CaptureState.AutoStopped
-                BareInfoBlock(
-                    label = "已自动归档",
-                    lines = listOf(
-                        "原因：${s.reason}",
-                        "目录：${s.sessionDir.substringAfterLast('/')}",
-                        "TouchPad 单击可继续采集",
-                    ),
-                )
-                BareSavedPathBlock(path = s.sessionDir)
-            }
-            is CaptureState.Error -> {
-                BareInfoBlock(
-                    label = "错误信息",
-                    lines = listOf((state as CaptureState.Error).message),
-                )
-            }
-            CaptureState.Idle -> {
-                if (!allReady) {
-                    BareInfoBlock(
-                        label = "权限状态",
-                        lines = buildList {
-                            if (!permissionGranted) add("相机/麦克风：未授予")
-                            if (!hasFilesAccess) add("文件访问：未授予")
-                            add("TouchPad 单击授予权限")
-                        },
-                    )
-                } else {
-                    BareInfoBlock(
-                        label = "采集说明",
-                        lines = listOf(
-                            "拍照：4fps · 480P · JPEG Q70",
-                            "录音：8kHz · 单通道 · 通道0",
-                            "落盘：/sdcard/Pictures/bare_capture/",
-                            "电量<5% 自动归档停止",
-                        ),
-                    )
-                }
-            }
-            else -> {}
-        }
+        // 中央视野完全空白：不影响佩戴者正常观察事物
     }
 }
