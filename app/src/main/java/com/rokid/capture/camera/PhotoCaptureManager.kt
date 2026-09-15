@@ -3,6 +3,7 @@ package com.rokid.capture.camera
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Log
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
@@ -117,7 +118,11 @@ class PhotoCaptureManager(
             if (now - lastCaptureNs >= frameIntervalMs * 1_000_000L) {
                 lastCaptureNs = now
                 val idx = _frameCount.value + 1
-                val target = storage.nextImageFile(idx)
+                // image.imageInfo.timestamp 与 SystemClock.elapsedRealtime 同源（开机以来纳秒），
+                // 换算为墙上时钟采集时刻，作为文件名时间戳（HHmmssSSS）
+                val captureTimeMs = System.currentTimeMillis() -
+                    SystemClock.elapsedRealtime() + image.imageInfo.timestamp / 1_000_000L
+                val target = storage.nextImageFile(captureTimeMs)
 
                 val width = image.width
                 val height = image.height

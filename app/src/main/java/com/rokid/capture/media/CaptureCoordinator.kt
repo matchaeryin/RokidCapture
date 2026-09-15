@@ -58,6 +58,9 @@ class CaptureCoordinator(
 
     private var currentSessionPath: String = ""
 
+    /** 音频开始采集时刻（毫秒），用于 WAV 文件名起始时间戳 */
+    private var audioStartTime: Long = 0L
+
     fun init() {
         photo = PhotoCaptureManager(context, lifecycleOwner, storage, scope)
         audio = AudioCaptureManager(storage, scope)
@@ -105,6 +108,7 @@ class CaptureCoordinator(
         val sessionDir = storage.startSession()
         currentSessionPath = sessionDir.absolutePath
 
+        audioStartTime = System.currentTimeMillis()
         if (!audio.start()) {
             _state.value = CaptureState.Error("录音启动失败，请检查 RECORD_AUDIO 权限")
             photo.unbind()
@@ -140,7 +144,9 @@ class CaptureCoordinator(
         audio.stop()
         photo.unbind()
         wakeLock.release()
-        try { storage.finalizeAudioAsWav() } catch (e: Exception) {
+        try {
+            storage.finalizeAudioAsWav(audioStartTime, System.currentTimeMillis())
+        } catch (e: Exception) {
             Log.e(TAG, "pcm->wav failed", e)
         }
         storage.endSession()

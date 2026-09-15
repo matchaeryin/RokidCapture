@@ -11,9 +11,9 @@ import java.util.Locale
  *
  * 目录结构（优先公共存储，便于 adb pull；不可写时回退应用专属目录）：
  *   /sdcard/Pictures/bare_capture/
- *     └─ session_yyyyMMdd_HHmmss/
- *          ├─ images/  frame_00001.jpg ...
- *          ├─ audio/   audio.wav（通道0降采样到 8kHz 的单通道语音）
+ *     └─ session_yyyyMMdd_HHmmss/          ← 会话开始（图像+音频开始采集）时间
+ *          ├─ images/  frame_HHmmssSSS.jpg ← 单帧图像采集时间（毫秒级，避免 4fps 同秒冲突）
+ *          ├─ audio/   audio_HHmmss_HHmmss.wav  ← 音频开始-结束采集时间
  *          └─ meta.txt
  * 回退：/sdcard/Android/data/com.rokid.capture/files/Pictures/bare_capture/...
  */
@@ -25,7 +25,12 @@ class BareMediaStorage {
     @Volatile private var imagesDir: File? = null
     @Volatile private var audioDir: File? = null
 
+    /** 会话目录时间戳：yyyyMMdd_HHmmss */
     private val timeFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+    /** 单帧图像时间戳：HHmmssSSS（毫秒级，250ms 节流下每帧唯一） */
+    private val frameTimeFormat = SimpleDateFormat("HHmmssSSS", Locale.US)
+    /** 音频起止时间戳：HHmmss */
+    private val audioTimeFormat = SimpleDateFormat("HHmmss", Locale.US)
 
     /** 选择可写根目录：优先 /sdcard/Pictures（与官方一致，便于 adb pull），回退应用专属 */
     private fun selectRootDir(): File = firstWritableDir(
@@ -59,10 +64,10 @@ class BareMediaStorage {
         return dir
     }
 
-    /** 生成一帧图片的目标文件路径（由 CameraX ImageCapture 直接写入） */
-    fun nextImageFile(frameIndex: Int): File {
+    /** 生成一帧图片的目标文件路径，文件名携带该帧采集时刻（HHmmssSSS） */
+    fun nextImageFile(captureTimeMillis: Long): File {
         val dir = imagesDir ?: error("session not started")
-        return File(dir, "frame_${frameIndex.toString().padStart(5, '0')}.jpg")
+        return File(dir, "frame_${frameTimeFormat.format(captureTimeMillis)}.jpg")
     }
 
     /** 单通道 8kHz PCM 落盘文件（采集时已抽取通道0并降采样） */
@@ -72,18 +77,25 @@ class BareMediaStorage {
     }
 
     /**
-     * 会话结束时把单通道 PCM 封装为 WAV。
+     * 会话结束时把单通道 PCM 封装为 WAV，文件名携带音频开始-结束采集时间（HHmmss）。
+     * @param startTimeMillis 音频开始采集时刻
+     * @param endTimeMillis 音频结束采集时刻
      * @param sampleRate 采样率，落盘音频为 8000Hz（采集时已降采样）
      * @param channels 通道数，落盘为单通道（已抽取通道0）
      */
     fun finalizeAudioAsWav(
+        startTimeMillis: Long,
+        endTimeMillis: Long,
         sampleRate: Int = 8_000,
         channels: Int = 1,
         bitsPerSample: Int = 16
     ): File? {
         val pcm = audioPcmFile()
         if (!pcm.exists()) return null
-        val wav = File(pcm.parentFile, "audio.wav")
+        val wav = File(
+            pcm.parentFile,
+            "audio_${audioTimeFormat.format(startTimeMillis)}_${audioTimeFormat.format(endTimeMillis)}.wav"
+        )
         pcmToWav(pcm, wav, sampleRate, channels, bitsPerSample)
         pcm.delete()
         return wav
