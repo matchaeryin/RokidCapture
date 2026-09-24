@@ -24,35 +24,39 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 
 /**
- * CameraX 视频流抓帧管理器：稳定 4fps（基于 ImageAnalysis）。
+ * CameraX 视频流抓帧管理器：稳定 12fps（基于 ImageAnalysis）。
  *
  * 为何不用 ImageCapture：takePicture 每次触发完整曝光 + MAXIMIZE_QUALITY 多帧合成，
- * 单次约 1.3s，实测仅 0.65fps，远低于 4fps 目标。
+ * 单次约 1.3s，实测仅 0.65fps，远低于 12fps 目标。
  *
  * 本实现改为从持续视频流抓帧：
  * - ImageAnalysis + STRATEGY_KEEP_ONLY_LATEST：从视频流取最新帧，处理不过来自动丢弃
  * - OUTPUT_IMAGE_FORMAT_RGBA_8888：直接输出 RGBA，用 Bitmap.compress 转 JPEG
  *   （避免 YUV→NV21 的 rowStride/pixelStride 处理错误导致黑白图像）
- * - 时间戳节流：每 250ms 才真正编码一帧（精确 4fps，不依赖回调频率）
- * - setTargetFrameRate(6)：限制传感器帧率省电（6fps 留 50% 余量给 4fps 抓帧）
- * - 分辨率 1280×720（720p）：用户要求的拍摄画质，帧数据量约为 480P 的 3 倍
+ * - 时间戳节流：每 60ms 才真正编码一帧（12fps = 83.3ms，阈值取小以容忍回调抖动）
+ * - setTargetFrameRate(12)：传感器 12fps，与抓帧率一致
+ * - 分辨率 1920×1080（1080p）：用户要求的拍摄画质
+ * - 1080p 单帧 RGBA 约 8MB，编码在后台单线程执行；上一帧未编完时丢弃新帧，
+ *   避免帧在内存中堆积（低功耗设备上易 OOM）
  * - JPEG 质量 70：压缩省电，对 AI 视觉理解影响极小
  *
- * @param frameIntervalMs 抓帧间隔，默认 250ms = 4fps
+ * @param frameIntervalMs 抓帧间隔，默认 60ms（目标 12fps）
  */
 class PhotoCaptureManager(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
     private val storage: BareMediaStorage,
     private val scope: CoroutineScope,
-    private val frameIntervalMs: Long = 250L
+    private val frameIntervalMs: Long = 60L
 ) {
     companion object {
         private const val TAG = "PhotoCapture"
-        private const val SENSOR_TARGET_FPS = 6
+        private const val SENSOR_TARGET_FPS = 12
         private const val JPEG_QUALITY = 70
     }
 
@@ -61,9 +65,15 @@ class PhotoCaptureManager(
 
     private var imageAnalysis: ImageAnalysis? = null
     private var cameraProvider: ProcessCameraProvider? = null
+    /** 帧分析线程（1080p 单帧 8MB 拷贝，不能占用主线程） */
+    private var analyzerExecutor: ExecutorService? = null
 
     @Volatile
     private var lastCaptureNs: Long = 0L
+
+    /** 是否有帧正在编码，用于背压丢帧 */
+    @Volatile
+    private var encoding: Boolean = false
 
     /** 绑定 CameraX（异步）。须在采集开始前调用一次。 */
     @OptIn(ExperimentalCamera2Interop::class)
@@ -87,7 +97,10 @@ class PhotoCaptureManager(
                 )
 
                 val analysis = builder.build()
-                analysis.setAnalyzer(ContextCompat.getMainExecutor(context), ::onAnalyzeFrame)
+                // 分析放后台单线程：1080p 单帧像素拷贝约 8MB，放主线程会阻塞 UI 并拖低帧率
+                val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "frame-analyzer") }
+                analyzerExecutor = executor
+                analysis.setAnalyzer(executor, ::onAnalyzeFrame)
 
                 provider.bindToLifecycle(
                     lifecycleOwner,
@@ -108,14 +121,17 @@ class PhotoCaptureManager(
     fun startLoop() {
         _frameCount.value = 0
         lastCaptureNs = 0L
+        encoding = false
     }
 
-    /** 每帧回调：基于时间戳节流到 4fps，命中的帧异步编码落盘 */
+    /** 每帧回调：基于时间戳节流到 12fps，命中的帧异步编码落盘 */
     @SuppressLint("UnsafeOptInUsageError")
     private fun onAnalyzeFrame(image: ImageProxy) {
         try {
             val now = System.nanoTime()
             if (now - lastCaptureNs >= frameIntervalMs * 1_000_000L) {
+                // 背压：上一帧还在编码则丢弃本帧，避免 1080p 帧在内存中堆积
+                if (encoding) return
                 lastCaptureNs = now
                 val idx = _frameCount.value + 1
                 // image.imageInfo.timestamp 与 SystemClock.elapsedRealtime 同源（开机以来纳秒），
@@ -147,8 +163,10 @@ class PhotoCaptureManager(
                     }
                 }
 
+                encoding = true
                 scope.launch(Dispatchers.IO) {
                     val ok = encodeAndSave(pixelBytes, width, height, target)
+                    encoding = false
                     if (ok) _frameCount.value = idx
                 }
             }
@@ -186,5 +204,7 @@ class PhotoCaptureManager(
         cameraProvider?.unbindAll()
         cameraProvider = null
         imageAnalysis = null
+        analyzerExecutor?.shutdown()
+        analyzerExecutor = null
     }
 }
