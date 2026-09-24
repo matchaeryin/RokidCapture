@@ -43,7 +43,7 @@ import kotlin.coroutines.resume
  * - 分辨率 1920×1080（1080p）：用户要求的拍摄画质
  * - 1080p 单帧 RGBA 约 8MB，编码在后台单线程执行；上一帧未编完时丢弃新帧，
  *   避免帧在内存中堆积（低功耗设备上易 OOM）
- * - JPEG 质量 70：压缩省电，对 AI 视觉理解影响极小
+ * - JPEG 质量 100：最高画质（文件体积与编码耗时相应增加）
  *
  * @param frameIntervalMs 抓帧间隔，默认 60ms（目标 12fps）
  */
@@ -57,7 +57,7 @@ class PhotoCaptureManager(
     companion object {
         private const val TAG = "PhotoCapture"
         private const val SENSOR_TARGET_FPS = 12
-        private const val JPEG_QUALITY = 70
+        private const val JPEG_QUALITY = 100
     }
 
     private val _frameCount = MutableStateFlow(0)
