@@ -38,8 +38,8 @@ import kotlin.coroutines.resume
  *   （避免 YUV→NV21 的 rowStride/pixelStride 处理错误导致黑白图像）
  * - 时间戳节流：每 250ms 才真正编码一帧（精确 4fps，不依赖回调频率）
  * - setTargetFrameRate(6)：限制传感器帧率省电（6fps 留 50% 余量给 4fps 抓帧）
- * - 分辨率 480×640：匹配眼镜屏原生分辨率，sensor+ISP+JPEG 编码三处同步省电
- * - JPEG 质量 70：编码字节数减少约 12%，对 AI 视觉理解影响极小
+ * - 分辨率 1280×720（720p）：用户要求的拍摄画质，帧数据量约为 480P 的 3 倍
+ * - JPEG 质量 70：压缩省电，对 AI 视觉理解影响极小
  *
  * @param frameIntervalMs 抓帧间隔，默认 250ms = 4fps
  */
@@ -76,7 +76,7 @@ class PhotoCaptureManager(
 
                 val builder = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setTargetResolution(android.util.Size(CONSTANT.SCREEN_WIDTH_PX, CONSTANT.SCREEN_HEIGHT_PX))
+                    .setTargetResolution(android.util.Size(CONSTANT.CAPTURE_WIDTH_PX, CONSTANT.CAPTURE_HEIGHT_PX))
                     // 关键：直接输出 RGBA_8888 而非默认 YUV_420_888，
                     // 用 Bitmap.compress 转 JPEG，彻底避免 YUV stride 处理错误（黑白图）
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)

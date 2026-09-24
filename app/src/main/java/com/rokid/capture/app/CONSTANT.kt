@@ -10,6 +10,10 @@ object CONSTANT {
     const val SAFE_AREA_TOP_PX = 80
     const val SAFE_AREA_BOTTOM_PX = 560
 
+    /** 拍摄分辨率 720p（1280×720，横向），独立于眼镜屏 UI 视口 */
+    const val CAPTURE_WIDTH_PX = 1280
+    const val CAPTURE_HEIGHT_PX = 720
+
     const val AUDIO_SAMPLE_RATE = 16_000
     const val AUDIO_CHANNEL_MASK = 0x6000FC
 }
